@@ -1,0 +1,1600 @@
+# STUDENT MANAGEMENT SYSTEM - GITHUB READY SOURCE BUNDLE
+# Instructions: Copy each file block below into its corresponding filename in your project folder (alongside your existing java.jar).
+
+================================================================================
+FILE: .gitignore
+================================================================================
+# Compiled class files
+*.class
+
+# Log files
+*.log
+
+# Package Files
+*.war
+*.nar
+*.ear
+*.zip
+*.tar.gz
+*.rar
+
+# Virtual environments
+venv/
+.venv/
+__pycache__/
+*.py[cod]
+
+# IDE settings
+.idea/
+*.iml
+.vscode/
+
+# Local database temporary files
+*.tmp
+
+================================================================================
+FILE: schema.sql
+================================================================================
+CREATE DATABASE IF NOT EXISTS school_db;
+USE school_db;
+
+CREATE TABLE IF NOT EXISTS students (
+    reg_no VARCHAR(50) PRIMARY KEY,
+    name VARCHAR(100) NOT NULL
+);
+
+INSERT IGNORE INTO students (reg_no, name) VALUES
+('REG101', 'Alice Johnson'),
+('REG102', 'Bob Smith'),
+('REG103', 'Charlie Brown'),
+('REG104', 'Diana Prince'),
+('REG105', 'Evan Wright');
+
+================================================================================
+FILE: Student.java
+================================================================================
+import java.util.Objects;
+
+/**
+ * Model representing a Student entity.
+ */
+public class Student {
+    private String regNo;
+    private String name;
+
+    public Student() {
+    }
+
+    public Student(String name, String regNo) {
+        this.name = name;
+        this.regNo = regNo;
+    }
+
+    public String getName() {
+        return name;
+    }
+
+    public void setName(String name) {
+        this.name = name;
+    }
+
+    public String getRegNo() {
+        return regNo;
+    }
+
+    public void setRegNo(String regNo) {
+        this.regNo = regNo;
+    }
+
+    @Override
+    public boolean equals(Object o) {
+        if (this == o) return true;
+        if (o == null || getClass() != o.getClass()) return false;
+        Student student = (Student) o;
+        return Objects.equals(regNo, student.regNo);
+    }
+
+    @Override
+    public int hashCode() {
+        return Objects.hash(regNo);
+    }
+
+    @Override
+    public String toString() {
+        return "Student{" +
+                "regNo='" + regNo + '\'' +
+                ", name='" + name + '\'' +
+                '}';
+    }
+
+    /**
+     * Serializes this student to JSON format.
+     */
+    public String toJson() {
+        return "{\"regNo\":\"" + escapeJson(regNo) + "\",\"name\":\"" + escapeJson(name) + "\"}";
+    }
+
+    private static String escapeJson(String s) {
+        if (s == null) return "";
+        return s.replace("\\", "\\\\")
+                .replace("\"", "\\\"")
+                .replace("\b", "\\b")
+                .replace("\f", "\\f")
+                .replace("\n", "\\n")
+                .replace("\r", "\\r")
+                .replace("\t", "\\t");
+    }
+}
+
+================================================================================
+FILE: StudentDAO.java
+================================================================================
+import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.*;
+import java.sql.*;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * Data Access Object (DAO) for Student entity operations.
+ * Defaults to a local persistent database file (school.db) stored directly in the project directory,
+ * while maintaining full MySQL support.
+ */
+public class StudentDAO {
+    // Database credentials (configure via MYSQL_PASSWORD env var or update placeholder)
+    private static final String URL = "jdbc:mysql://localhost:3306/school_db";
+    private static final String USER = "root";
+    private static final String PASSWORD = System.getenv("MYSQL_PASSWORD") != null
+            ? System.getenv("MYSQL_PASSWORD")
+            : "YOUR_MYSQL_PASSWORD";
+
+    // Base URL used to initialize MySQL database if school_db does not exist yet
+    private static final String BASE_URL = "jdbc:mysql://localhost:3306/?allowPublicKeyRetrieval=true&useSSL=false";
+
+    // Local persistent database file configuration (saved directly in the project folder)
+    private static final String DB_FILE_NAME = "school.db";
+    private static boolean useLocalDb = true; // TRUE by default: uses persistent local database file!
+
+    private static final Object FILE_LOCK = new Object();
+
+    static {
+        try {
+            // Register MySQL JDBC Driver once at class loading
+            Class.forName("com.mysql.cj.jdbc.Driver");
+        } catch (ClassNotFoundException e) {
+            // Driver warning only relevant if MySQL mode is used
+        }
+        // Initialize local persistent DB file on startup
+        ensureLocalDbFileExists();
+    }
+
+    public static boolean isUsingLocalDb() {
+        return useLocalDb;
+    }
+
+    public static void setUseLocalDb(boolean local) {
+        useLocalDb = local;
+    }
+
+    public static String getStorageModeName() {
+        return useLocalDb ? "Local File DB (" + DB_FILE_NAME + ")" : "MySQL Database (school_db)";
+    }
+
+    public static String getDbFilePath() {
+        return new File(DB_FILE_NAME).getAbsolutePath();
+    }
+
+    // =========================================================================
+    // LOCAL PERSISTENT FILE DATABASE IMPLEMENTATION
+    // =========================================================================
+
+    private static void ensureLocalDbFileExists() {
+        synchronized (FILE_LOCK) {
+            File file = new File(DB_FILE_NAME);
+            if (!file.exists() || file.length() == 0) {
+                List<Student> initialStudents = new ArrayList<>();
+                initialStudents.add(new Student("Alice Johnson", "REG101"));
+                initialStudents.add(new Student("Bob Smith", "REG102"));
+                initialStudents.add(new Student("Charlie Brown", "REG103"));
+                initialStudents.add(new Student("Diana Prince", "REG104"));
+                initialStudents.add(new Student("Evan Wright", "REG105"));
+                saveLocalStudents(initialStudents);
+            }
+        }
+    }
+
+    private static List<Student> readLocalStudents() {
+        synchronized (FILE_LOCK) {
+            List<Student> list = new ArrayList<>();
+            File file = new File(DB_FILE_NAME);
+            if (!file.exists()) {
+                ensureLocalDbFileExists();
+            }
+
+            try {
+                String content = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
+                Pattern objPattern = Pattern.compile("\\{[^\\{\\}]*\\}");
+                Pattern regPattern = Pattern.compile("\"regNo\"\\s*:\\s*\"([^\"]*)\"");
+                Pattern namePattern = Pattern.compile("\"name\"\\s*:\\s*\"([^\"]*)\"");
+
+                Matcher objMatcher = objPattern.matcher(content);
+                while (objMatcher.find()) {
+                    String objStr = objMatcher.group();
+                    Matcher mReg = regPattern.matcher(objStr);
+                    Matcher mName = namePattern.matcher(objStr);
+
+                    String regNo = mReg.find() ? unescapeJson(mReg.group(1)) : "";
+                    String name = mName.find() ? unescapeJson(mName.group(1)) : "";
+
+                    if (!regNo.isEmpty() && !name.isEmpty()) {
+                        list.add(new Student(name, regNo));
+                    }
+                }
+            } catch (IOException e) {
+                System.err.println("Error reading local database file (" + DB_FILE_NAME + "): " + e.getMessage());
+            }
+
+            list.sort(Comparator.comparing(Student::getRegNo));
+            return list;
+        }
+    }
+
+    private static boolean saveLocalStudents(List<Student> students) {
+        synchronized (FILE_LOCK) {
+            students.sort(Comparator.comparing(Student::getRegNo));
+            StringBuilder sb = new StringBuilder();
+            sb.append("[\n");
+            for (int i = 0; i < students.size(); i++) {
+                Student s = students.get(i);
+                sb.append("  {\n");
+                sb.append("    \"regNo\": \"").append(escapeJson(s.getRegNo())).append("\",\n");
+                sb.append("    \"name\": \"").append(escapeJson(s.getName())).append("\"\n");
+                sb.append("  }");
+                if (i < students.size() - 1) {
+                    sb.append(",");
+                }
+                sb.append("\n");
+            }
+            sb.append("]\n");
+
+            try {
+                File file = new File(DB_FILE_NAME);
+                File tempFile = new File(DB_FILE_NAME + ".tmp");
+                Files.write(tempFile.toPath(), sb.toString().getBytes(StandardCharsets.UTF_8));
+                try {
+                    Files.move(tempFile.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+                } catch (AtomicMoveNotSupportedException e) {
+                    Files.move(tempFile.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING);
+                }
+                return true;
+            } catch (IOException e) {
+                System.err.println("Error saving to local database file (" + DB_FILE_NAME + "): " + e.getMessage());
+                return false;
+            }
+        }
+    }
+
+    // =========================================================================
+    // MYSQL CONNECTION METHODS
+    // =========================================================================
+
+    private Connection getMySqlConnection() throws SQLException {
+        return DriverManager.getConnection(URL, USER, PASSWORD);
+    }
+
+    public boolean initializeDatabase() {
+        if (useLocalDb) {
+            ensureLocalDbFileExists();
+            return true;
+        }
+
+        String createDbSql = "CREATE DATABASE IF NOT EXISTS school_db";
+        try (Connection conn = DriverManager.getConnection(BASE_URL, USER, PASSWORD);
+             Statement stmt = conn.createStatement()) {
+            stmt.executeUpdate(createDbSql);
+        } catch (SQLException e) {
+            System.err.println("Database initialization error (CREATE DATABASE): " + e.getMessage());
+            return false;
+        }
+
+        String createTableSql = "CREATE TABLE IF NOT EXISTS students (" +
+                "reg_no VARCHAR(50) PRIMARY KEY, " +
+                "name VARCHAR(100) NOT NULL" +
+                ")";
+        try (Connection conn = getMySqlConnection();
+             Statement stmt = conn.createStatement()) {
+            stmt.executeUpdate(createTableSql);
+            return true;
+        } catch (SQLException e) {
+            System.err.println("Database initialization error (CREATE TABLE): " + e.getMessage());
+            return false;
+        }
+    }
+
+    public boolean studentExists(String regNo) {
+        if (regNo == null || regNo.trim().isEmpty()) {
+            return false;
+        }
+        String cleanRegNo = regNo.trim();
+
+        if (useLocalDb) {
+            List<Student> students = readLocalStudents();
+            for (Student s : students) {
+                if (s.getRegNo().equalsIgnoreCase(cleanRegNo)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        String sql = "SELECT 1 FROM students WHERE reg_no = ?";
+        try (Connection conn = getMySqlConnection();
+             PreparedStatement pstmt = conn.prepareStatement(sql)) {
+            pstmt.setString(1, cleanRegNo);
+            try (ResultSet rs = pstmt.executeQuery()) {
+                return rs.next();
+            }
+        } catch (SQLException e) {
+            System.err.println("Database error [studentExists]: " + e.getMessage());
+            return false;
+        }
+    }
+
+    public boolean addStudent(Student student) {
+        if (student == null || student.getRegNo() == null || student.getName() == null) {
+            System.err.println("Validation error: Student, RegNo, and Name cannot be null.");
+            return false;
+        }
+        String regNo = student.getRegNo().trim();
+        String name = student.getName().trim();
+
+        if (regNo.isEmpty() || name.isEmpty()) {
+            System.err.println("Validation error: RegNo and Name cannot be empty.");
+            return false;
+        }
+
+        if (useLocalDb) {
+            List<Student> students = readLocalStudents();
+            for (Student s : students) {
+                if (s.getRegNo().equalsIgnoreCase(regNo)) {
+                    System.err.println("Duplicate error: Student with RegNo '" + regNo + "' already exists.");
+                    return false;
+                }
+            }
+            students.add(new Student(name, regNo));
+            return saveLocalStudents(students);
+        }
+
+        String sql = "INSERT INTO students (reg_no, name) VALUES (?, ?)";
+        try (Connection conn = getMySqlConnection();
+             PreparedStatement pstmt = conn.prepareStatement(sql)) {
+
+            pstmt.setString(1, regNo);
+            pstmt.setString(2, name);
+            int rowsAffected = pstmt.executeUpdate();
+            return rowsAffected > 0;
+
+        } catch (SQLException e) {
+            System.err.println("Database error [addStudent]: " + e.getMessage());
+            return false;
+        }
+    }
+
+    public Student getStudent(String regNo) {
+        if (regNo == null || regNo.trim().isEmpty()) {
+            return null;
+        }
+        String cleanRegNo = regNo.trim();
+
+        if (useLocalDb) {
+            List<Student> students = readLocalStudents();
+            for (Student s : students) {
+                if (s.getRegNo().equalsIgnoreCase(cleanRegNo)) {
+                    return s;
+                }
+            }
+            return null;
+        }
+
+        String sql = "SELECT reg_no, name FROM students WHERE reg_no = ?";
+        try (Connection conn = getMySqlConnection();
+             PreparedStatement pstmt = conn.prepareStatement(sql)) {
+
+            pstmt.setString(1, cleanRegNo);
+            try (ResultSet rs = pstmt.executeQuery()) {
+                if (rs.next()) {
+                    return new Student(rs.getString("name"), rs.getString("reg_no"));
+                }
+            }
+
+        } catch (SQLException e) {
+            System.err.println("Database error [getStudent]: " + e.getMessage());
+        }
+        return null;
+    }
+
+    public List<Student> getAllStudents() {
+        if (useLocalDb) {
+            return readLocalStudents();
+        }
+
+        List<Student> students = new ArrayList<>();
+        String sql = "SELECT reg_no, name FROM students ORDER BY reg_no ASC";
+        try (Connection conn = getMySqlConnection();
+             PreparedStatement pstmt = conn.prepareStatement(sql);
+             ResultSet rs = pstmt.executeQuery()) {
+
+            while (rs.next()) {
+                students.add(new Student(rs.getString("name"), rs.getString("reg_no")));
+            }
+
+        } catch (SQLException e) {
+            System.err.println("Database error [getAllStudents]: " + e.getMessage());
+        }
+        return students;
+    }
+
+    public boolean updateStudent(Student student) {
+        if (student == null || student.getRegNo() == null || student.getName() == null) {
+            System.err.println("Validation error: Student, RegNo, and Name cannot be null.");
+            return false;
+        }
+        String regNo = student.getRegNo().trim();
+        String name = student.getName().trim();
+
+        if (regNo.isEmpty() || name.isEmpty()) {
+            System.err.println("Validation error: RegNo and Name cannot be empty.");
+            return false;
+        }
+
+        if (useLocalDb) {
+            List<Student> students = readLocalStudents();
+            boolean found = false;
+            for (int i = 0; i < students.size(); i++) {
+                if (students.get(i).getRegNo().equalsIgnoreCase(regNo)) {
+                    students.set(i, new Student(name, regNo));
+                    found = true;
+                    break;
+                }
+            }
+            if (found) {
+                return saveLocalStudents(students);
+            }
+            return false;
+        }
+
+        String sql = "UPDATE students SET name = ? WHERE reg_no = ?";
+        try (Connection conn = getMySqlConnection();
+             PreparedStatement pstmt = conn.prepareStatement(sql)) {
+
+            pstmt.setString(1, name);
+            pstmt.setString(2, regNo);
+            int rowsAffected = pstmt.executeUpdate();
+            return rowsAffected > 0;
+
+        } catch (SQLException e) {
+            System.err.println("Database error [updateStudent]: " + e.getMessage());
+            return false;
+        }
+    }
+
+    public boolean deleteStudent(String regNo) {
+        if (regNo == null || regNo.trim().isEmpty()) {
+            System.err.println("Validation error: Registration number cannot be empty.");
+            return false;
+        }
+        String cleanRegNo = regNo.trim();
+
+        if (useLocalDb) {
+            List<Student> students = readLocalStudents();
+            boolean removed = students.removeIf(s -> s.getRegNo().equalsIgnoreCase(cleanRegNo));
+            if (removed) {
+                return saveLocalStudents(students);
+            }
+            return false;
+        }
+
+        String sql = "DELETE FROM students WHERE reg_no = ?";
+        try (Connection conn = getMySqlConnection();
+             PreparedStatement pstmt = conn.prepareStatement(sql)) {
+
+            pstmt.setString(1, cleanRegNo);
+            int rowsAffected = pstmt.executeUpdate();
+            return rowsAffected > 0;
+
+        } catch (SQLException e) {
+            System.err.println("Database error [deleteStudent]: " + e.getMessage());
+            return false;
+        }
+    }
+
+    public List<Student> searchStudents(String query) {
+        if (query == null || query.trim().isEmpty()) {
+            return getAllStudents();
+        }
+        String cleanQuery = query.trim().toLowerCase();
+
+        if (useLocalDb) {
+            List<Student> all = readLocalStudents();
+            List<Student> results = new ArrayList<>();
+            for (Student s : all) {
+                if (s.getRegNo().toLowerCase().contains(cleanQuery) ||
+                    s.getName().toLowerCase().contains(cleanQuery)) {
+                    results.add(s);
+                }
+            }
+            return results;
+        }
+
+        List<Student> results = new ArrayList<>();
+        String sql = "SELECT reg_no, name FROM students WHERE reg_no LIKE ? OR name LIKE ? ORDER BY reg_no ASC";
+        try (Connection conn = getMySqlConnection();
+             PreparedStatement pstmt = conn.prepareStatement(sql)) {
+
+            String pattern = "%" + query.trim() + "%";
+            pstmt.setString(1, pattern);
+            pstmt.setString(2, pattern);
+
+            try (ResultSet rs = pstmt.executeQuery()) {
+                while (rs.next()) {
+                    results.add(new Student(rs.getString("name"), rs.getString("reg_no")));
+                }
+            }
+
+        } catch (SQLException e) {
+            System.err.println("Database error [searchStudents]: " + e.getMessage());
+        }
+        return results;
+    }
+
+    public int getStudentCount() {
+        if (useLocalDb) {
+            return readLocalStudents().size();
+        }
+
+        String sql = "SELECT COUNT(*) FROM students";
+        try (Connection conn = getMySqlConnection();
+             PreparedStatement pstmt = conn.prepareStatement(sql);
+             ResultSet rs = pstmt.executeQuery()) {
+
+            if (rs.next()) {
+                return rs.getInt(1);
+            }
+
+        } catch (SQLException e) {
+            System.err.println("Database error [getStudentCount]: " + e.getMessage());
+        }
+        return 0;
+    }
+
+    private static String escapeJson(String s) {
+        if (s == null) return "";
+        return s.replace("\\", "\\\\")
+                .replace("\"", "\\\"")
+                .replace("\n", "\\n")
+                .replace("\r", "\\r")
+                .replace("\t", "\\t");
+    }
+
+    private static String unescapeJson(String s) {
+        if (s == null) return "";
+        return s.replace("\\\"", "\"")
+                .replace("\\\\", "\\")
+                .replace("\\n", "\n")
+                .replace("\\r", "\r")
+                .replace("\\t", "\t");
+    }
+}
+
+================================================================================
+FILE: StudentView.java
+================================================================================
+import java.util.List;
+
+/**
+ * View layer responsible for rendering student information in the console CLI.
+ */
+public class StudentView {
+
+    public void printStudentDetails(String studentName, String studentRegNo) {
+        System.out.println("----------------------------------------");
+        System.out.println("Registration Number : " + studentRegNo);
+        System.out.println("Full Name           : " + studentName);
+        System.out.println("----------------------------------------");
+    }
+
+    public void printStudentList(List<Student> students) {
+        if (students == null || students.isEmpty()) {
+            System.out.println("No student records found.");
+            return;
+        }
+        System.out.println("==========================================================");
+        System.out.printf("| %-15s | %-35s |\n", "REG NO", "STUDENT FULL NAME");
+        System.out.println("==========================================================");
+        for (Student s : students) {
+            System.out.printf("| %-15s | %-35s |\n", s.getRegNo(), s.getName());
+        }
+        System.out.println("==========================================================");
+        System.out.println("Total records displayed: " + students.size());
+    }
+
+    public void printMessage(String message) {
+        System.out.println(message);
+    }
+
+    public void printError(String errorMessage) {
+        System.err.println("[ERROR] " + errorMessage);
+    }
+}
+
+================================================================================
+FILE: StudentController.java
+================================================================================
+import java.util.List;
+
+/**
+ * Controller layer coordinating between StudentDAO and StudentView.
+ */
+public class StudentController {
+    private StudentDAO dao;
+    private StudentView view;
+
+    public StudentController(StudentDAO dao, StudentView view) {
+        this.dao = dao;
+        this.view = view;
+    }
+
+    public boolean setupLocalDatabase() {
+        view.printMessage("Initializing database and tables...");
+        boolean success = dao.initializeDatabase();
+        if (success) {
+            view.printMessage("Database and 'students' table are ready!");
+        } else {
+            view.printError("Database setup failed. Please ensure MySQL server is running on localhost:3306.");
+        }
+        return success;
+    }
+
+    public boolean addStudentToDB(String name, String regNo) {
+        if (regNo == null || regNo.trim().isEmpty() || name == null || name.trim().isEmpty()) {
+            view.printError("Student registration number and name cannot be empty.");
+            return false;
+        }
+
+        if (dao.studentExists(regNo)) {
+            view.printError("Student with Registration Number '" + regNo.trim() + "' already exists!");
+            return false;
+        }
+
+        Student newStudent = new Student(name.trim(), regNo.trim());
+        boolean success = dao.addStudent(newStudent);
+        if (success) {
+            view.printMessage("Successfully saved student to database: " + name.trim() + " (" + regNo.trim() + ")");
+        } else {
+            view.printError("Failed to save student to database.");
+        }
+        return success;
+    }
+
+    public Student fetchAndDisplayStudent(String regNo) {
+        if (regNo == null || regNo.trim().isEmpty()) {
+            view.printError("Registration number cannot be empty.");
+            return null;
+        }
+
+        Student student = dao.getStudent(regNo.trim());
+        if (student != null) {
+            view.printStudentDetails(student.getName(), student.getRegNo());
+        } else {
+            view.printMessage("No student found with Registration Number: " + regNo.trim());
+        }
+        return student;
+    }
+
+    public List<Student> fetchAllStudents() {
+        List<Student> students = dao.getAllStudents();
+        view.printStudentList(students);
+        return students;
+    }
+
+    public boolean updateStudentInDB(String name, String regNo) {
+        if (regNo == null || regNo.trim().isEmpty() || name == null || name.trim().isEmpty()) {
+            view.printError("Registration number and new name cannot be empty.");
+            return false;
+        }
+
+        if (!dao.studentExists(regNo)) {
+            view.printError("Cannot update: No student found with Registration Number: " + regNo.trim());
+            return false;
+        }
+
+        Student student = new Student(name.trim(), regNo.trim());
+        boolean success = dao.updateStudent(student);
+        if (success) {
+            view.printMessage("Successfully updated student '" + regNo.trim() + "' with name: " + name.trim());
+        } else {
+            view.printError("Failed to update student details.");
+        }
+        return success;
+    }
+
+    public boolean deleteStudentFromDB(String regNo) {
+        if (regNo == null || regNo.trim().isEmpty()) {
+            view.printError("Registration number cannot be empty.");
+            return false;
+        }
+
+        if (!dao.studentExists(regNo)) {
+            view.printError("Cannot delete: No student found with Registration Number: " + regNo.trim());
+            return false;
+        }
+
+        boolean success = dao.deleteStudent(regNo.trim());
+        if (success) {
+            view.printMessage("Successfully deleted student with Registration Number: " + regNo.trim());
+        } else {
+            view.printError("Failed to delete student from database.");
+        }
+        return success;
+    }
+
+    public List<Student> searchStudents(String query) {
+        if (query == null || query.trim().isEmpty()) {
+            return fetchAllStudents();
+        }
+        List<Student> results = dao.searchStudents(query.trim());
+        view.printMessage("\n--- Search Results for: '" + query.trim() + "' ---");
+        view.printStudentList(results);
+        return results;
+    }
+
+    public int displayStudentCount() {
+        int count = dao.getStudentCount();
+        view.printMessage("Total registered students in database: " + count);
+        return count;
+    }
+
+    public StudentDAO getDao() {
+        return dao;
+    }
+
+    public StudentView getView() {
+        return view;
+    }
+}
+
+================================================================================
+FILE: Main.java
+================================================================================
+import java.util.Scanner;
+
+/**
+ * Main application entry point for the Interactive Console CLI.
+ */
+public class Main {
+    public static void main(String[] args) {
+        StudentDAO dao = new StudentDAO();
+        StudentView view = new StudentView();
+        StudentController controller = new StudentController(dao, view);
+        
+        Scanner scanner = new Scanner(System.in);
+        
+        view.printMessage("==============================================");
+        view.printMessage("       STUDENT DATABASE MANAGEMENT SYSTEM      ");
+        view.printMessage("==============================================");
+        view.printMessage("Active Storage : " + StudentDAO.getStorageModeName());
+        view.printMessage("DB File Path   : " + StudentDAO.getDbFilePath());
+        view.printMessage("==============================================");
+        
+        controller.setupLocalDatabase();
+
+        boolean running = true;
+        while (running) {
+            view.printMessage("\nSelect an operation:");
+            view.printMessage("  1. Add a new student");
+            view.printMessage("  2. Search student by registration number");
+            view.printMessage("  3. View all students");
+            view.printMessage("  4. Update student name");
+            view.printMessage("  5. Delete a student");
+            view.printMessage("  6. Search students by keyword (name or reg no)");
+            view.printMessage("  7. Show total student count");
+            view.printMessage("  8. Toggle Storage Mode [Current: " + StudentDAO.getStorageModeName() + "]");
+            view.printMessage("  9. Re-initialize / Reset database");
+            view.printMessage("  10. Exit application");
+            System.out.print("Enter choice (1-10): ");
+            
+            String choice = scanner.nextLine().trim();
+            
+            switch (choice) {
+                case "1": {
+                    System.out.print("Enter student registration number: ");
+                    String regNo = scanner.nextLine().trim();
+                    System.out.print("Enter student full name: ");
+                    String name = scanner.nextLine().trim();
+                    controller.addStudentToDB(name, regNo);
+                    break;
+                }
+                case "2": {
+                    System.out.print("Enter registration number to lookup: ");
+                    String regNo = scanner.nextLine().trim();
+                    controller.fetchAndDisplayStudent(regNo);
+                    break;
+                }
+                case "3": {
+                    controller.fetchAllStudents();
+                    break;
+                }
+                case "4": {
+                    System.out.print("Enter registration number to update: ");
+                    String regNo = scanner.nextLine().trim();
+                    System.out.print("Enter updated full name: ");
+                    String name = scanner.nextLine().trim();
+                    controller.updateStudentInDB(name, regNo);
+                    break;
+                }
+                case "5": {
+                    System.out.print("Enter registration number to delete: ");
+                    String regNo = scanner.nextLine().trim();
+                    System.out.print("Are you sure you want to delete student " + regNo + "? (y/n): ");
+                    String confirm = scanner.nextLine().trim();
+                    if (confirm.equalsIgnoreCase("y") || confirm.equalsIgnoreCase("yes")) {
+                        controller.deleteStudentFromDB(regNo);
+                    } else {
+                        view.printMessage("Deletion cancelled.");
+                    }
+                    break;
+                }
+                case "6": {
+                    System.out.print("Enter search keyword (name or reg no): ");
+                    String query = scanner.nextLine().trim();
+                    controller.searchStudents(query);
+                    break;
+                }
+                case "7": {
+                    controller.displayStudentCount();
+                    break;
+                }
+                case "8": {
+                    boolean nextMode = !StudentDAO.isUsingLocalDb();
+                    StudentDAO.setUseLocalDb(nextMode);
+                    view.printMessage("Switched storage mode to: " + StudentDAO.getStorageModeName());
+                    break;
+                }
+                case "9": {
+                    controller.setupLocalDatabase();
+                    break;
+                }
+                case "10": {
+                    view.printMessage("Exiting Student Management System. Goodbye!");
+                    running = false;
+                    break;
+                }
+                default: {
+                    view.printMessage("Invalid choice. Please pick a number from 1 to 10.");
+                    break;
+                }
+            }
+        }
+        scanner.close();
+    }
+}
+
+================================================================================
+FILE: BackendBridge.java
+================================================================================
+import java.util.List;
+import java.util.Scanner;
+
+/**
+ * Headless CLI & JSON-RPC Bridge between the Java Backend and external clients
+ * such as Python Tkinter, scripts, or microservices.
+ */
+public class BackendBridge {
+
+    public static void main(String[] args) {
+        StudentDAO dao = new StudentDAO();
+
+        if (args.length == 0) {
+            System.out.println("{\"status\":\"error\",\"message\":\"No command supplied. Use: init, getAll, get, add, update, delete, search, count, mode, setMode, or --interactive\"}");
+            return;
+        }
+
+        String command = args[0];
+
+        if (command.equalsIgnoreCase("--interactive")) {
+            runInteractive(dao);
+            return;
+        }
+
+        String response = executeCommand(dao, args);
+        System.out.println(response);
+    }
+
+    private static void runInteractive(StudentDAO dao) {
+        Scanner scanner = new Scanner(System.in);
+        while (scanner.hasNextLine()) {
+            String line = scanner.nextLine().trim();
+            if (line.isEmpty()) continue;
+            if (line.equalsIgnoreCase("exit") || line.equalsIgnoreCase("quit")) break;
+
+            String[] tokens = line.split("\\s+", 3);
+            String response = executeCommand(dao, tokens);
+            System.out.println(response);
+        }
+        scanner.close();
+    }
+
+    private static String executeCommand(StudentDAO dao, String[] args) {
+        String action = args[0].toLowerCase();
+
+        switch (action) {
+            case "mode": {
+                return "{\"status\":\"success\",\"mode\":\"" + escapeJson(StudentDAO.getStorageModeName()) +
+                        "\",\"isLocal\":" + StudentDAO.isUsingLocalDb() +
+                        ",\"filePath\":\"" + escapeJson(StudentDAO.getDbFilePath()) + "\"}";
+            }
+
+            case "setmode": {
+                if (args.length < 2) {
+                    return "{\"status\":\"error\",\"message\":\"Usage: setMode <local|mysql>\"}";
+                }
+                String target = args[1].trim().toLowerCase();
+                if (target.equals("local")) {
+                    StudentDAO.setUseLocalDb(true);
+                    return "{\"status\":\"success\",\"message\":\"Switched to Local File DB (" + escapeJson(StudentDAO.getDbFilePath()) + ")\"}";
+                } else if (target.equals("mysql")) {
+                    StudentDAO.setUseLocalDb(false);
+                    return "{\"status\":\"success\",\"message\":\"Switched to MySQL Database mode.\"}";
+                } else {
+                    return "{\"status\":\"error\",\"message\":\"Unknown mode. Pick 'local' or 'mysql'.\"}";
+                }
+            }
+
+            case "init": {
+                boolean ok = dao.initializeDatabase();
+                if (ok) {
+                    String msg = StudentDAO.isUsingLocalDb()
+                            ? "Local database file initialized at: " + StudentDAO.getDbFilePath()
+                            : "MySQL database and students table initialized successfully.";
+                    return "{\"status\":\"success\",\"message\":\"" + escapeJson(msg) + "\"}";
+                } else {
+                    return "{\"status\":\"error\",\"message\":\"Failed to initialize database.\"}";
+                }
+            }
+
+            case "getall": {
+                List<Student> students = dao.getAllStudents();
+                StringBuilder sb = new StringBuilder();
+                sb.append("{\"status\":\"success\",\"storage\":\"")
+                  .append(escapeJson(StudentDAO.getStorageModeName()))
+                  .append("\",\"data\":[");
+                for (int i = 0; i < students.size(); i++) {
+                    sb.append(students.get(i).toJson());
+                    if (i < students.size() - 1) sb.append(",");
+                }
+                sb.append("]}");
+                return sb.toString();
+            }
+
+            case "get": {
+                if (args.length < 2) {
+                    return "{\"status\":\"error\",\"message\":\"Missing registration number.\"}";
+                }
+                String regNo = args[1].trim();
+                Student student = dao.getStudent(regNo);
+                if (student != null) {
+                    return "{\"status\":\"success\",\"data\":" + student.toJson() + "}";
+                } else {
+                    return "{\"status\":\"error\",\"message\":\"Student not found with RegNo: " + escapeJson(regNo) + "\"}";
+                }
+            }
+
+            case "add": {
+                if (args.length < 3) {
+                    return "{\"status\":\"error\",\"message\":\"Usage: add <regNo> <fullName>\"}";
+                }
+                String regNo = args[1].trim();
+                String name = args[2].trim();
+
+                if (dao.studentExists(regNo)) {
+                    return "{\"status\":\"error\",\"message\":\"Student with RegNo '" + escapeJson(regNo) + "' already exists.\"}";
+                }
+
+                Student student = new Student(name, regNo);
+                boolean ok = dao.addStudent(student);
+                if (ok) {
+                    return "{\"status\":\"success\",\"message\":\"Student successfully saved to " + escapeJson(StudentDAO.getStorageModeName()) + ".\",\"data\":" + student.toJson() + "}";
+                } else {
+                    return "{\"status\":\"error\",\"message\":\"Failed to save student.\"}";
+                }
+            }
+
+            case "update": {
+                if (args.length < 3) {
+                    return "{\"status\":\"error\",\"message\":\"Usage: update <regNo> <fullName>\"}";
+                }
+                String regNo = args[1].trim();
+                String name = args[2].trim();
+
+                if (!dao.studentExists(regNo)) {
+                    return "{\"status\":\"error\",\"message\":\"No student found with RegNo: " + escapeJson(regNo) + "\"}";
+                }
+
+                Student student = new Student(name, regNo);
+                boolean ok = dao.updateStudent(student);
+                if (ok) {
+                    return "{\"status\":\"success\",\"message\":\"Student updated successfully.\",\"data\":" + student.toJson() + "}";
+                } else {
+                    return "{\"status\":\"error\",\"message\":\"Failed to update student details.\"}";
+                }
+            }
+
+            case "delete": {
+                if (args.length < 2) {
+                    return "{\"status\":\"error\",\"message\":\"Usage: delete <regNo>\"}";
+                }
+                String regNo = args[1].trim();
+
+                if (!dao.studentExists(regNo)) {
+                    return "{\"status\":\"error\",\"message\":\"No student found with RegNo: " + escapeJson(regNo) + "\"}";
+                }
+
+                boolean ok = dao.deleteStudent(regNo);
+                if (ok) {
+                    return "{\"status\":\"success\",\"message\":\"Student with RegNo '" + escapeJson(regNo) + "' deleted successfully.\"}";
+                } else {
+                    return "{\"status\":\"error\",\"message\":\"Failed to delete student from database.\"}";
+                }
+            }
+
+            case "search": {
+                String query = args.length > 1 ? args[1].trim() : "";
+                List<Student> students = dao.searchStudents(query);
+                StringBuilder sb = new StringBuilder();
+                sb.append("{\"status\":\"success\",\"data\":[");
+                for (int i = 0; i < students.size(); i++) {
+                    sb.append(students.get(i).toJson());
+                    if (i < students.size() - 1) sb.append(",");
+                }
+                sb.append("]}");
+                return sb.toString();
+            }
+
+            case "count": {
+                int count = dao.getStudentCount();
+                return "{\"status\":\"success\",\"count\":" + count + ",\"storage\":\"" + escapeJson(StudentDAO.getStorageModeName()) + "\"}";
+            }
+
+            default: {
+                return "{\"status\":\"error\",\"message\":\"Unknown command: " + escapeJson(action) + "\"}";
+            }
+        }
+    }
+
+    private static String escapeJson(String s) {
+        if (s == null) return "";
+        return s.replace("\\", "\\\\")
+                .replace("\"", "\\\"")
+                .replace("\n", "\\n")
+                .replace("\r", "\\r");
+    }
+}
+
+================================================================================
+FILE: gui_app.py
+================================================================================
+"""
+Student Management System - Python Tkinter GUI Frontend
+Connected to the Java Backend via BackendBridge
+Defaults to Local Persistent File Database (school.db) saved directly in the project folder.
+"""
+
+import os
+import sys
+import json
+import shutil
+import subprocess
+import tkinter as tk
+from tkinter import ttk, messagebox
+
+
+def find_java_executable():
+    """Locate the Java executable on the machine."""
+    candidates = [
+        r"C:\Program Files\Java\jdk-26.0.2.1\bin\java.exe",
+        r"C:\Program Files\Java\latest\bin\java.exe",
+        shutil.which("java"),
+    ]
+    java_home = os.environ.get("JAVA_HOME")
+    if java_home:
+        candidates.insert(0, os.path.join(java_home, "bin", "java.exe"))
+
+    for path in candidates:
+        if path and os.path.exists(path):
+            return path
+    return "java"
+
+
+JAVA_BIN = find_java_executable()
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+CLASSPATH = os.pathsep.join([".", "java.jar", "bin", BASE_DIR])
+
+
+class StudentApp(tk.Tk):
+    def __init__(self):
+        super().__init__()
+        self.title("Student Management System (Java Backend + Python Tkinter)")
+        self.geometry("860x650")
+        self.minsize(740, 520)
+
+        self.storage_mode = "Local File DB (school.db)"
+        self.db_file_path = os.path.join(BASE_DIR, "school.db")
+
+        self.style = ttk.Style(self)
+        self.configure_styles()
+
+        self.create_widgets()
+        self.fetch_storage_mode()
+        self.refresh_table()
+
+    def configure_styles(self):
+        try:
+            self.style.theme_use("clam")
+        except Exception:
+            pass
+
+        self.style.configure(".", font=("Segoe UI", 10))
+        self.style.configure("Treeview.Heading", font=("Segoe UI", 10, "bold"), background="#e1e8ed")
+        self.style.configure("Treeview", font=("Segoe UI", 10), rowheight=26)
+        self.style.map("Treeview", background=[("selected", "#0078d4")], foreground=[("selected", "white")])
+
+    def run_backend(self, *args):
+        """Invoke the Java BackendBridge with given arguments and parse JSON output."""
+        cmd = [JAVA_BIN, "-cp", CLASSPATH, "BackendBridge"] + list(args)
+        try:
+            startupinfo = None
+            if sys.platform == "win32":
+                startupinfo = subprocess.STARTUPINFO()
+                startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+
+            result = subprocess.run(
+                cmd,
+                cwd=BASE_DIR,
+                capture_output=True,
+                text=True,
+                startupinfo=startupinfo,
+                check=False
+            )
+
+            stdout = result.stdout.strip()
+            if not stdout:
+                stderr = result.stderr.strip()
+                return {"status": "error", "message": f"Java backend error: {stderr or 'Empty response'}"}
+
+            json_line = None
+            for line in stdout.splitlines():
+                line = line.strip()
+                if line.startswith("{") and line.endswith("}"):
+                    json_line = line
+                    break
+
+            if json_line:
+                return json.loads(json_line)
+            else:
+                return {"status": "error", "message": f"Invalid backend response:\n{stdout}"}
+
+        except Exception as e:
+            return {"status": "error", "message": f"Execution error: {str(e)}"}
+
+    def fetch_storage_mode(self):
+        resp = self.run_backend("mode")
+        if resp.get("status") == "success":
+            self.storage_mode = resp.get("mode", self.storage_mode)
+            self.db_file_path = resp.get("filePath", self.db_file_path)
+            self.storage_badge.configure(text=f"Storage: {self.storage_mode}")
+
+    def create_widgets(self):
+        header = tk.Frame(self, bg="#0f4c81", height=64)
+        header.pack(fill=tk.X)
+
+        title_frame = tk.Frame(header, bg="#0f4c81")
+        title_frame.pack(side=tk.LEFT, padx=16, pady=8)
+
+        title = tk.Label(
+            title_frame,
+            text="Student Database Management System",
+            font=("Segoe UI", 15, "bold"),
+            fg="white",
+            bg="#0f4c81"
+        )
+        title.pack(anchor=tk.W)
+
+        self.storage_badge = tk.Label(
+            title_frame,
+            text=f"Storage: {self.storage_mode}",
+            font=("Segoe UI", 9, "bold"),
+            fg="#70e000",
+            bg="#0f4c81"
+        )
+        self.storage_badge.pack(anchor=tk.W)
+
+        subtitle = tk.Label(
+            header,
+            text="Java Backend (MVC/DAO) | Local File DB | Tkinter UI",
+            font=("Segoe UI", 9, "italic"),
+            fg="#cfe2f3",
+            bg="#0f4c81"
+        )
+        subtitle.pack(side=tk.RIGHT, padx=16, pady=16)
+
+        main_frame = ttk.Frame(self, padding="14")
+        main_frame.pack(fill=tk.BOTH, expand=True)
+
+        form_frame = ttk.LabelFrame(main_frame, text=" Student Details ", padding="10")
+        form_frame.pack(fill=tk.X, pady=(0, 10))
+
+        ttk.Label(form_frame, text="Registration No:").grid(row=0, column=0, sticky=tk.W, padx=6, pady=6)
+        self.entry_reg = ttk.Entry(form_frame, width=22)
+        self.entry_reg.grid(row=0, column=1, sticky=tk.W, padx=6, pady=6)
+
+        ttk.Label(form_frame, text="Full Name:").grid(row=0, column=2, sticky=tk.W, padx=6, pady=6)
+        self.entry_name = ttk.Entry(form_frame, width=32)
+        self.entry_name.grid(row=0, column=3, sticky=tk.W, padx=6, pady=6)
+
+        btn_frame = ttk.Frame(form_frame)
+        btn_frame.grid(row=1, column=0, columnspan=4, sticky=tk.W, pady=(8, 2), padx=6)
+
+        self.btn_add = ttk.Button(btn_frame, text="Add Student", command=self.on_add_student)
+        self.btn_add.pack(side=tk.LEFT, padx=(0, 6))
+
+        self.btn_update = ttk.Button(btn_frame, text="Update", command=self.on_update_student)
+        self.btn_update.pack(side=tk.LEFT, padx=6)
+
+        self.btn_delete = ttk.Button(btn_frame, text="Delete", command=self.on_delete_student)
+        self.btn_delete.pack(side=tk.LEFT, padx=6)
+
+        self.btn_clear = ttk.Button(btn_frame, text="Clear Fields", command=self.clear_entries)
+        self.btn_clear.pack(side=tk.LEFT, padx=6)
+
+        search_frame = ttk.Frame(main_frame)
+        search_frame.pack(fill=tk.X, pady=(0, 8))
+
+        ttk.Label(search_frame, text="Search (Reg No / Name):").pack(side=tk.LEFT, padx=(0, 6))
+        self.entry_search = ttk.Entry(search_frame, width=25)
+        self.entry_search.pack(side=tk.LEFT, padx=(0, 6))
+        self.entry_search.bind("<Return>", lambda e: self.on_search())
+
+        self.btn_search = ttk.Button(search_frame, text="Search", command=self.on_search)
+        self.btn_search.pack(side=tk.LEFT, padx=(0, 6))
+
+        self.btn_reset_search = ttk.Button(search_frame, text="Show All", command=self.refresh_table)
+        self.btn_reset_search.pack(side=tk.LEFT, padx=6)
+
+        self.btn_toggle_mode = ttk.Button(search_frame, text="Switch Storage", command=self.on_toggle_mode)
+        self.btn_toggle_mode.pack(side=tk.RIGHT)
+
+        table_frame = ttk.Frame(main_frame)
+        table_frame.pack(fill=tk.BOTH, expand=True)
+
+        columns = ("regNo", "name")
+        self.tree = ttk.Treeview(table_frame, columns=columns, show="headings", selectmode="browse")
+        self.tree.heading("regNo", text="Registration Number")
+        self.tree.heading("name", text="Student Full Name")
+
+        self.tree.column("regNo", width=180, anchor=tk.CENTER)
+        self.tree.column("name", width=520, anchor=tk.W)
+
+        scrollbar = ttk.Scrollbar(table_frame, orient=tk.VERTICAL, command=self.tree.yview)
+        self.tree.configure(yscrollcommand=scrollbar.set)
+
+        self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+
+        self.tree.bind("<<TreeviewSelect>>", self.on_row_select)
+
+        bottom_frame = ttk.Frame(self, relief=tk.SUNKEN, padding=(10, 4))
+        bottom_frame.pack(fill=tk.X, side=tk.BOTTOM)
+
+        self.status_label = ttk.Label(bottom_frame, text="Ready", foreground="#333333")
+        self.status_label.pack(side=tk.LEFT)
+
+        self.btn_init_db = ttk.Button(bottom_frame, text="Re-init DB", command=self.on_init_db)
+        self.btn_init_db.pack(side=tk.RIGHT, padx=4)
+
+        self.count_label = ttk.Label(bottom_frame, text="Total: 0", font=("Segoe UI", 9, "bold"))
+        self.count_label.pack(side=tk.RIGHT, padx=12)
+
+    def set_status(self, text, is_error=False):
+        color = "#b00020" if is_error else "#1e4620"
+        self.status_label.configure(text=text, foreground=color)
+
+    def clear_entries(self):
+        self.entry_reg.delete(0, tk.END)
+        self.entry_name.delete(0, tk.END)
+
+    def on_row_select(self, event):
+        selected = self.tree.selection()
+        if selected:
+            item = self.tree.item(selected[0])
+            values = item["values"]
+            if values and len(values) >= 2:
+                self.clear_entries()
+                self.entry_reg.insert(0, str(values[0]))
+                self.entry_name.insert(0, str(values[1]))
+
+    def refresh_table(self):
+        self.entry_search.delete(0, tk.END)
+        resp = self.run_backend("getAll")
+        if resp.get("status") == "success":
+            students = resp.get("data", [])
+            self.populate_tree(students)
+            self.update_count(len(students))
+            self.set_status(f"Loaded {len(students)} student record(s) from {self.storage_mode}.")
+        else:
+            self.set_status(resp.get("message", "Failed to fetch students"), is_error=True)
+
+    def populate_tree(self, students):
+        for item in self.tree.get_children():
+            self.tree.delete(item)
+
+        for s in students:
+            self.tree.insert("", tk.END, values=(s.get("regNo", ""), s.get("name", "")))
+
+    def update_count(self, count=None):
+        if count is None:
+            resp = self.run_backend("count")
+            count = resp.get("count", 0) if resp.get("status") == "success" else 0
+        self.count_label.configure(text=f"Total: {count}")
+
+    def on_add_student(self):
+        reg = self.entry_reg.get().strip()
+        name = self.entry_name.get().strip()
+
+        if not reg or not name:
+            messagebox.showwarning("Validation Error", "Both Registration Number and Full Name are required.")
+            return
+
+        resp = self.run_backend("add", reg, name)
+        if resp.get("status") == "success":
+            messagebox.showinfo("Success", f"Student '{name}' ({reg}) saved and persisted successfully!")
+            self.clear_entries()
+            self.refresh_table()
+        else:
+            messagebox.showerror("Error", resp.get("message", "Failed to add student."))
+            self.set_status(resp.get("message", "Error adding student"), is_error=True)
+
+    def on_update_student(self):
+        reg = self.entry_reg.get().strip()
+        name = self.entry_name.get().strip()
+
+        if not reg or not name:
+            messagebox.showwarning("Validation Error", "Registration Number and updated Full Name are required.")
+            return
+
+        resp = self.run_backend("update", reg, name)
+        if resp.get("status") == "success":
+            messagebox.showinfo("Success", f"Student '{reg}' updated successfully in {self.storage_mode}!")
+            self.refresh_table()
+        else:
+            messagebox.showerror("Error", resp.get("message", "Failed to update student."))
+            self.set_status(resp.get("message", "Error updating student"), is_error=True)
+
+    def on_delete_student(self):
+        reg = self.entry_reg.get().strip()
+        if not reg:
+            messagebox.showwarning("Validation Error", "Please select or enter a Registration Number to delete.")
+            return
+
+        confirm = messagebox.askyesno("Confirm Delete", f"Are you sure you want to delete student '{reg}'?")
+        if not confirm:
+            return
+
+        resp = self.run_backend("delete", reg)
+        if resp.get("status") == "success":
+            messagebox.showinfo("Success", f"Student '{reg}' was deleted successfully.")
+            self.clear_entries()
+            self.refresh_table()
+        else:
+            messagebox.showerror("Error", resp.get("message", "Failed to delete student."))
+            self.set_status(resp.get("message", "Error deleting student"), is_error=True)
+
+    def on_search(self):
+        query = self.entry_search.get().strip()
+        if not query:
+            self.refresh_table()
+            return
+
+        resp = self.run_backend("search", query)
+        if resp.get("status") == "success":
+            students = resp.get("data", [])
+            self.populate_tree(students)
+            self.update_count(len(students))
+            self.set_status(f"Found {len(students)} result(s) matching '{query}'.")
+        else:
+            messagebox.showerror("Search Error", resp.get("message", "Failed to execute search."))
+            self.set_status(resp.get("message", "Error executing search"), is_error=True)
+
+    def on_toggle_mode(self):
+        is_currently_local = "Local" in self.storage_mode
+        new_mode = "mysql" if is_currently_local else "local"
+        resp = self.run_backend("setMode", new_mode)
+        if resp.get("status") == "success":
+            self.fetch_storage_mode()
+            self.refresh_table()
+            messagebox.showinfo("Storage Switched", resp.get("message", f"Switched to {new_mode}."))
+        else:
+            messagebox.showerror("Switch Error", resp.get("message", "Failed to switch mode."))
+
+    def on_init_db(self):
+        confirm = messagebox.askyesno(
+            "Re-Initialize Database",
+            f"This will verify or re-initialize the database for {self.storage_mode}.\n\nProceed?"
+        )
+        if not confirm:
+            return
+
+        self.set_status("Initializing database...")
+        resp = self.run_backend("init")
+        if resp.get("status") == "success":
+            messagebox.showinfo("Database Ready", resp.get("message", "Database ready."))
+            self.refresh_table()
+        else:
+            messagebox.showerror("Database Initialization Failed", resp.get("message", "Failed."))
+            self.set_status(resp.get("message", "Init failed"), is_error=True)
+
+
+if __name__ == "__main__":
+    app = StudentApp()
+    app.mainloop()
+
+================================================================================
+FILE: run_cli.bat
+================================================================================
+@echo off
+title Student Management System - Console CLI
+cd /d "%~dp0"
+
+echo ========================================================
+echo Compiling Java Backend Classes...
+echo ========================================================
+javac -cp ".;java.jar" *.java
+if %errorlevel% neq 0 (
+    echo [ERROR] Compilation failed. Ensure JDK is installed and in PATH.
+    pause
+    exit /b 1
+)
+
+echo.
+echo ========================================================
+echo Starting Student Management System CLI...
+echo ========================================================
+java -cp ".;java.jar" Main
+
+pause
+
+================================================================================
+FILE: run_gui.bat
+================================================================================
+@echo off
+title Student Management System - GUI
+cd /d "%~dp0"
+
+echo ========================================================
+echo Compiling Java Backend Classes...
+echo ========================================================
+javac -cp ".;java.jar" *.java
+if %errorlevel% neq 0 (
+    echo [ERROR] Compilation failed. Ensure JDK is installed and in PATH.
+    pause
+    exit /b 1
+)
+
+echo.
+echo ========================================================
+echo Launching Python Tkinter Frontend...
+echo ========================================================
+python gui_app.py
+if %errorlevel% neq 0 (
+    echo.
+    echo Trying py launcher...
+    py gui_app.py
+)
+
+pause
+
+================================================================================
+FILE: setup_db.bat
+================================================================================
+@echo off
+title Initialize MySQL Local Database
+cd /d "%~dp0"
+
+echo ========================================================
+echo Initializing school_db via MySQL Server...
+echo ========================================================
+
+set MYSQL_BIN="C:\Program Files\MySQL\MySQL Server 8.0\bin\mysql.exe"
+
+if exist %MYSQL_BIN% (
+    %MYSQL_BIN% -u root -p < schema.sql
+    if %errorlevel% equ 0 (
+        echo [SUCCESS] Local database 'school_db' and 'students' table initialized!
+    ) else (
+        echo [ERROR] MySQL execution failed. Please verify the MySQL service is started.
+    )
+) else (
+    mysql -u root -p < schema.sql
+)
+
+echo.
+pause
+
+================================================================================
+FILE: README.md
+================================================================================
+# Student Management System
+
+A dynamic, structured student management system built with a **Java MVC Backend**, **Persistent Local Database (`school.db`)**, optional **MySQL Database support**, and a **Python Tkinter Desktop GUI Frontend**.
+
+---
+
+## Key Features
+
+- **Zero External Server Required:** Uses a local persistent file database (`school.db`) saved directly in the project folder.
+- **Persistent Storage:** Every operation (Add, Update, Delete) immediately saves to `school.db`.
+- **MySQL Mode Available:** Switch between Local File DB and MySQL anytime via the Tkinter UI ("Switch Storage") or CLI menu option 8.
+
+---
+
+## Prerequisites & Setup
+
+1. **Java Development Kit (JDK 11+)** installed and added to `PATH`.
+2. **Python 3.x** installed (includes `tkinter` by default on Windows/macOS).
+3. *(Optional)* **MySQL Server 8.0+** if using MySQL storage mode:
+   - Run `setup_db.bat` and enter your MySQL `root` password when prompted.
+   - Set your password in `StudentDAO.java` or via the `MYSQL_PASSWORD` environment variable.
+
+---
+
+## Quick Start Guide
+
+### 1. Launch the Python Tkinter GUI (Recommended)
+Double-click `run_gui.bat` or run:
+```bash
+javac -cp ".;java.jar" *.java
+python gui_app.py
+```
+
+### 2. Launch the Java Console CLI (Alternative)
+Double-click `run_cli.bat` or run:
+```bash
+javac -cp ".;java.jar" *.java
+java -cp ".;java.jar" Main
+```
+
+---
+
+## File Structure
+
+```text
+.
+├── .gitignore             # Excludes compiled .class files and temporary artifacts
+├── BackendBridge.java     # CLI & JSON bridge connecting Python with Java backend
+├── Main.java              # Interactive Console CLI entry point
+├── Student.java           # Student entity Model
+├── StudentController.java # Business logic and orchestration layer
+├── StudentDAO.java        # Data Access Object (Local DB by default + MySQL support)
+├── StudentView.java       # Formatted console output layer
+├── gui_app.py             # Tkinter desktop GUI
+├── schema.sql             # SQL script for MySQL database & table setup
+├── run_gui.bat            # One-click launcher for Tkinter GUI
+├── run_cli.bat            # One-click launcher for Java Console CLI
+├── setup_db.bat           # Batch script to initialize MySQL database
+├── java.jar               # Shaded JAR containing MySQL Connector/J driver
+└── README.md              # Project documentation
+```
+
